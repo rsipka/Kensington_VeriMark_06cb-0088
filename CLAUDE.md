@@ -88,7 +88,10 @@ fprintd uses the build through a systemd drop-in
 script instead copies the library to `/usr/local/lib64/validity-0088` and
 binds it over the distro libfprint inside fprintd; rerun it after a rebuild.
 PAM: `pam-auth-update --enable fprintd` (Fedora:
-`authselect enable-feature with-fingerprint`).
+`authselect enable-feature with-fingerprint`); `setup-fprintd.sh --pam TRIES TIMEOUT`
+replaces the distribution's `max-tries=1 timeout=10` with its own
+pam-auth-update profile, only when the package's profile is enabled
+(`--pam-default` undoes it).
 
 ## Storage
 

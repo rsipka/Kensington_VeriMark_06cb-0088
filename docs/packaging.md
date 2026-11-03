@@ -123,7 +123,9 @@ Run as root (`sudo`), from a normal terminal — sandboxed shells that set the
 | `--drop-file-key` | Delete the `print-key` file once the credential holds the same key |
 | `--encryption-off` / `--encryption-on` | Drop-in `validity0088-encryption.conf` with `VALIDITY0088_PRINT_ENCRYPTION=0` / remove it; encrypted prints stay readable while the key exists |
 | `--delete-key [--yes]` | Delete credential, key file and key drop-in after confirmation; encrypted prints become unreadable |
-| `--remove` | Remove all drop-ins of this script; the credential is kept |
+| `--pam TRIES TIMEOUT` | Debian family: fingerprint attempts and seconds PAM allows before the password. Fingerprint login must already be on (see [PAM](#pam)) |
+| `--pam-default` | Undo `--pam`: back to the distribution's `fprintd` profile, the one active before |
+| `--remove` | Remove all drop-ins of this script; the credential and the `--pam` settings are kept (undo those with `--pam-default`) |
 
 After rebuilding the library: `sudo systemctl restart fprintd`.
 
@@ -206,6 +208,41 @@ Without systemd (OpenRC, runit …) the driver uses root's
 ## PAM
 
 **Debian / Ubuntu / Mint:** `sudo pam-auth-update --enable fprintd`.
+
+**Attempts and timeout.** The distribution's profile uses
+`pam_fprintd.so max-tries=1 timeout=10`: one non-matching tap or 10 seconds,
+then the password (fprintd's own defaults are 3 tries and 30 s; 10 s is the
+minimum). A tap that is too short or too light does not count as a try. To
+allow more:
+
+```bash
+sudo packaging/setup-fprintd.sh --pam 3 20      # 3 tries within 20 s
+sudo packaging/setup-fprintd.sh --pam-default   # back to the distribution's settings
+```
+
+This applies to everything that includes `common-auth`: the login screen
+(LightDM), the lock screen, `sudo`, `su` and polkit. The fingerprint step
+runs before the password prompt, so a longer timeout also means waiting
+longer when you want to type the password.
+
+`--pam` only changes the options; it never turns fingerprint login on. It stops
+without changing anything when
+
+- fingerprint login is off (enable it first, see above);
+- PAM uses another profile with `pam_fprintd`, such as one you wrote, or
+  fingwit: set the options there;
+- the `pam_fprintd.so` line in `common-auth` was written or edited by hand: change
+  `max-tries=`/`timeout=` on that line yourself.
+
+Otherwise it writes the pam-auth-update profile
+`/usr/share/pam-configs/validity0088-fprintd` (pam-auth-update reads profiles
+only from there; no package owns the file, so updates keep it) and enables it
+in place of the package's `fprintd` profile. So the state before `--pam` is
+always the package's profile, and `--pam-default` restores exactly that; if you
+turned fingerprint login off in the meantime, it stays off. `--remove` leaves
+the `--pam` settings alone, because they do not depend on this driver: run
+`--pam-default` as well to undo them. On systems without pam-auth-update add the
+same options to the `pam_fprintd.so` line (below).
 
 **Arch** (by hand). First open a second TTY (Ctrl+Alt+F3) and log
 in there, so you have a way back if something goes wrong. Then:

@@ -20,6 +20,7 @@
 #   sudo ./setup-fprintd.sh --drop-file-key
 #   sudo ./setup-fprintd.sh --encryption-off | --encryption-on
 #   sudo ./setup-fprintd.sh --delete-key [--yes]
+#   sudo ./setup-fprintd.sh --pam TRIES TIMEOUT | --pam-default
 #   sudo ./setup-fprintd.sh --status
 #   sudo ./setup-fprintd.sh --remove
 #
@@ -36,6 +37,18 @@
 # imported, so prints encrypted with it stay readable. --drop-file-key then
 # deletes that key file once the credential is known to hold the same key.
 # See docs/print-encryption.md.
+#
+# --pam (Debian family, pam-auth-update) sets how many fingerprint attempts
+# PAM allows and for how many seconds, for every service that includes
+# common-auth (login screen, lock screen, sudo, polkit). The distribution's
+# profile uses max-tries=1 timeout=10; fprintd's own defaults are 3 and 30.
+# It only changes these options: fingerprint login must already be on with the
+# package's fprintd profile. If it is off, or PAM uses another pam_fprintd
+# profile or a hand-edited line, --pam stops and changes nothing. It enables
+# the pam-auth-update profile validity0088-fprintd in place of the package's,
+# so package updates do not undo it. pam-auth-update reads profiles only from
+# /usr/share/pam-configs; no package owns that file. --pam-default goes back to
+# the package's profile. --remove does not touch the PAM settings.
 #
 # The argument is the meson build directory (the parent of the
 # libfprint/ subdir that contains libfprint-2.so.2.0.0); that subdir
@@ -62,6 +75,12 @@ KEY_FILE=/var/lib/fprint/validity-0088-pairing/print-key
 # fprintd unit's ProtectHome=yes sandbox.
 EXPOSED=/run/libfprint-validity-0088
 LIB_NAME=libfprint-2.so.2.0.0
+PAM_CONFIGS=/usr/share/pam-configs
+PAM_PROFILE_NAME=validity0088-fprintd
+PAM_PROFILE="$PAM_CONFIGS/$PAM_PROFILE_NAME"
+COMMON_AUTH=/etc/pam.d/common-auth
+# pam-auth-update's record of the enabled profiles: "Module: <name>" and its lines.
+PAM_STATE=/var/lib/pam/auth
 # SELinux systems: copy of the library, and the distro library it replaces.
 COPY_DIR=/usr/local/lib64/validity-0088
 SYSTEM_LIB=/usr/lib64/libfprint-2.so.2
@@ -69,8 +88,10 @@ PROC=/proc
 
 [ "$(id -u)" -eq 0 ] || die "must be run as root (try: sudo $0 ...)"
 USAGE="usage: $0 /path/to/libfprint/builddir | --encrypt-prints | --drop-file-key |
-       --encryption-off | --encryption-on | --delete-key [--yes] | --status | --remove"
-[ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$1" = --delete-key ] && [ "$2" = --yes ]; } || die "$USAGE"
+       --encryption-off | --encryption-on | --delete-key [--yes] |
+       --pam TRIES TIMEOUT | --pam-default | --status | --remove"
+[ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$1" = --delete-key ] && [ "$2" = --yes ]; } \
+    || { [ $# -eq 3 ] && [ "$1" = --pam ]; } || die "$USAGE"
 
 systemctl cat fprintd.service >/dev/null 2>&1 \
     || die "fprintd.service is not installed on this system"
@@ -103,6 +124,18 @@ count_prints () {
         if grep -qF '(uayayay)' "$f"; then enc=$((enc + 1)); else plain=$((plain + 1)); fi
     done < <(find "$PRINT_ROOT" -mindepth 4 -maxdepth 4 -type f -path "*/validity-0088/*" -print0 2>/dev/null)
     echo "$enc $plain"
+}
+
+# Enabled pam-auth-update profiles that run pam_fprintd, one name per line.
+pam_fprintd_profiles () {
+    { cat -- "$PAM_STATE" 2>/dev/null || true; } | awk '/^Module:/ { m = $2 } /pam_fprintd\.so/ && m != "" { print m; m = "" }'
+}
+
+# Whether common-auth uses pam_fprintd, and the options of that line.
+pam_fprintd_on () { grep -q -E '^[^#]*pam_fprintd\.so' "$COMMON_AUTH" 2>/dev/null; }
+pam_fprintd_opts () {
+    { grep -h -E '^[^#]*pam_fprintd\.so' "$COMMON_AUTH" 2>/dev/null || true; } | head -n 1 \
+        | sed 's/.*pam_fprintd\.so[[:space:]]*//; s/[[:space:]]*#.*//; s/[[:space:]]*$//'
 }
 
 restart_fprintd () {
@@ -146,6 +179,18 @@ if [ "$1" = "--status" ]; then
         say "prints:     $ENC encrypted (UNREADABLE: no key), $PLAIN unencrypted"
     else
         say "prints:     $ENC encrypted, $PLAIN unencrypted"
+    fi
+    if [ ! -f "$COMMON_AUTH" ]; then
+        say "pam:        no $COMMON_AUTH (configure pam_fprintd by hand, see docs/packaging.md#pam)"
+    elif pam_fprintd_on; then
+        OPTS="$(pam_fprintd_opts)"
+        if [ -f "$PAM_PROFILE" ] && grep -qF "pam_fprintd.so $OPTS" "$PAM_PROFILE"; then
+            say "pam:        fingerprint with $OPTS (set by --pam)"
+        else
+            say "pam:        fingerprint with ${OPTS:-default options (max-tries=3 timeout=30)}"
+        fi
+    else
+        say "pam:        fingerprint not used (enable it: sudo pam-auth-update --enable fprintd)"
     fi
     exit 0
 fi
@@ -204,6 +249,77 @@ if [ "$1" = "--delete-key" ]; then
     exit 0
 fi
 
+if [ "$1" = "--pam" ]; then
+    TRIES="$2" TIMEOUT="$3"
+    [[ "$TRIES" =~ ^[0-9]+$ ]] && [ "$TRIES" -ge 1 ] && [ "$TRIES" -le 20 ] \
+        || die "TRIES must be a number from 1 to 20"
+    [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -ge 10 ] && [ "$TIMEOUT" -le 300 ] \
+        || die "TIMEOUT must be 10 to 300 seconds (pam_fprintd's minimum is 10)"
+    command -v pam-auth-update >/dev/null \
+        || die "pam-auth-update not found (not a Debian-family system): add max-tries=$TRIES timeout=$TIMEOUT to the pam_fprintd.so line yourself, see docs/packaging.md#pam"
+    [ -f "$COMMON_AUTH" ] || die "$COMMON_AUTH not found"
+    grep -q -E '^[^#]*pam_fingwit\.so' "$COMMON_AUTH" \
+        && die "PAM uses fingwit (fingerprint + keyring unlock); --pam would replace it. Set max-tries/timeout in its profile instead"
+    # Only the options are changed, and only where pam-auth-update set them.
+    pam_fprintd_on \
+        || die "fingerprint login is off; --pam does not turn it on. First run: sudo pam-auth-update --enable fprintd"
+    ACTIVE="$(pam_fprintd_profiles)"
+    [ -n "$ACTIVE" ] \
+        || die "the pam_fprintd.so line in $COMMON_AUTH was not added by pam-auth-update; set max-tries=$TRIES timeout=$TIMEOUT on it yourself. Nothing changed"
+    for p in $ACTIVE; do
+        [ "$p" = fprintd ] || [ "$p" = "$PAM_PROFILE_NAME" ] \
+            || die "PAM uses the fingerprint profile $PAM_CONFIGS/$p, which is not the distribution's; set max-tries=$TRIES timeout=$TIMEOUT there and run pam-auth-update. Nothing changed"
+    done
+    BEFORE="$(mktemp -d)"
+    trap 'rm -rf -- "$BEFORE"' EXIT
+    cp -- "$COMMON_AUTH" "$BEFORE/common-auth"
+    [ -f "$PAM_PROFILE" ] && cp -p -- "$PAM_PROFILE" "$BEFORE/profile"
+    mkdir -p "$PAM_CONFIGS"
+    {
+        echo "Name: Fingerprint authentication ($TRIES tries, $TIMEOUT s; validity-0088 setup-fprintd.sh --pam)"
+        echo "Default: no"
+        echo "Priority: 260"
+        echo "Conflicts: fprint, fprintd"
+        echo "Auth-Type: Primary"
+        echo "Auth:"
+        printf '\t[success=end default=ignore]\tpam_fprintd.so max-tries=%s timeout=%s\n' "$TRIES" "$TIMEOUT"
+    } > "$PAM_PROFILE"
+    chmod 0644 "$PAM_PROFILE"
+    pam-auth-update --disable fprintd --enable "$PAM_PROFILE_NAME" || true
+    # pam-auth-update leaves a hand-edited common-auth alone and still exits 0
+    if [ "$(pam_fprintd_opts)" != "max-tries=$TRIES timeout=$TIMEOUT" ]; then
+        if cmp -s "$COMMON_AUTH" "$BEFORE/common-auth"; then
+            if [ -f "$BEFORE/profile" ]; then
+                cp -p -- "$BEFORE/profile" "$PAM_PROFILE"
+            else
+                rm -f -- "$PAM_PROFILE"
+            fi
+            die "$COMMON_AUTH was not updated (edited by hand? pam-auth-update then leaves it alone); set max-tries=$TRIES timeout=$TIMEOUT on its pam_fprintd.so line yourself. Nothing changed"
+        fi
+        die "$COMMON_AUTH does not have the new settings; check it, or undo with --pam-default"
+    fi
+    say "PAM: up to $TRIES fingerprint attempt(s) within $TIMEOUT s, then the password"
+    say "     (login screen, lock screen, sudo, polkit; undo: $0 --pam-default)"
+    exit 0
+fi
+
+if [ "$1" = "--pam-default" ]; then
+    [ -f "$PAM_PROFILE" ] || die "no $PAM_PROFILE: PAM already uses the distribution's fprintd settings"
+    command -v pam-auth-update >/dev/null || die "pam-auth-update not found"
+    if pam_fprintd_on && grep -qF "pam_fprintd.so $(pam_fprintd_opts)" "$PAM_PROFILE"; then
+        pam-auth-update --disable "$PAM_PROFILE_NAME" --enable fprintd
+    else
+        pam-auth-update --disable "$PAM_PROFILE_NAME"
+    fi
+    rm -f -- "$PAM_PROFILE"
+    if pam_fprintd_on; then
+        say "PAM uses the distribution's fprintd profile again: $(pam_fprintd_opts)"
+    else
+        say "removed $PAM_PROFILE; fingerprint is not used by PAM"
+    fi
+    exit 0
+fi
+
 if [ "$1" = "--remove" ]; then
     [ -f "$OVERRIDE_FILE" ] || [ -f "$KEY_DROPIN" ] || [ -f "$ENC_DROPIN" ] || die "no drop-in in $OVERRIDE_DIR"
     if [ -f "$OVERRIDE_FILE" ]; then
@@ -226,6 +342,7 @@ if [ "$1" = "--remove" ]; then
     systemctl daemon-reload
     systemctl try-restart fprintd.service
     [ -f "$CRED_FILE" ] && say "kept the print key credential $CRED_FILE (needed to read encrypted prints)"
+    [ -f "$PAM_PROFILE" ] && say "kept the PAM settings of --pam (undo: $0 --pam-default)"
     exit 0
 fi
 
