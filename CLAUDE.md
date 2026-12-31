@@ -43,7 +43,7 @@ matching. No Windows driver data or tooling is needed at runtime.
 
 ## Build and test
 
-Easiest: `packaging/build-libfprint.sh` (deps check for Debian/RHEL
+Easiest: `packaging/build-libfprint.sh` (deps check for Debian/RHEL/Arch
 families, clones the latest libfprint release into `build/libfprint`,
 copies the driver, patches both meson files, builds into
 `build/libfprint/builddir`; `--ref`, `--clean`, `--no-update`,
@@ -62,7 +62,7 @@ Unit tests (no device): `tests/run.sh` after `packaging/build-libfprint.sh`
 (matcher on artificial fingerprints, print encryption and formats, capture
 program checksums, pairing key, setup-fprintd.sh in a sandbox; ~15 s). See
 `docs/testing.md`. Add a test with every behaviour change. CI:
-`.github/workflows/ci.yml` (6 distributions incl. Rocky 9 and 10, plus
+`.github/workflows/ci.yml` (7 distributions incl. Rocky 9 and 10 and Arch, plus
 libfprint master); the same
 jobs locally: `.github/ci/run-local.sh` (podman/docker, not from a sandboxed
 shell).
@@ -84,8 +84,11 @@ Testing needs a person to touch the sensor; ask before each tap sequence.
 fprintd uses the build through a systemd drop-in
 (`/etc/systemd/system/fprintd.service.d/override.conf`) that sets
 `LD_LIBRARY_PATH` and bind-mounts the build directory (see
-`packaging/setup-fprintd.sh`, `--remove` to undo). PAM:
-`pam-auth-update --enable fprintd`; `setup-fprintd.sh --pam TRIES TIMEOUT`
+`packaging/setup-fprintd.sh`, `--remove` to undo). With SELinux (Fedora) the
+script instead copies the library to `/usr/local/lib64/validity-0088` and
+binds it over the distro libfprint inside fprintd; rerun it after a rebuild.
+PAM: `pam-auth-update --enable fprintd` (Fedora:
+`authselect enable-feature with-fingerprint`); `setup-fprintd.sh --pam TRIES TIMEOUT`
 replaces the distribution's `max-tries=1 timeout=10` with its own
 pam-auth-update profile (`--pam-default` undoes it).
 
