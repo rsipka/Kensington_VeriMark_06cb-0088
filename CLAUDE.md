@@ -248,7 +248,9 @@ depend on a device flag (`+0x4c`) not readable on Linux; current choice works.
    encrypted print; the new options on the real system. With an
    undecryptable credential (TPM reset, e.g. by a BIOS update) only the
    helper unit fails and fprintd keeps running; the next enrollment then
-   creates a plain `print-key` file (`--status` warns).
+   creates a plain `print-key` file (`--status` warns). `--backup-key FILE` /
+   `--restore-key FILE` save and restore the plain 32-byte key (key id =
+   SHA-256("validity-0088 print key" || key)[0..8], also in `--status`).
 4. Optional k-of-n rule (require ≥2 templates above a lower threshold).
    Probably unnecessary: wrong fingers never exceeded 7 (item 1), so there
    is no false-accept problem to fix, and k-of-n would raise false rejects.
